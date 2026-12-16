@@ -1,0 +1,14 @@
+[build]
+target = "targets/x86_64-unknown-linux-uclibc.json"
+
+[unstable]
+build-std = ["std", "panic_abort", "panic_unwind"]
+json-target-spec = true
+
+[target.x86_64-unknown-linux-uclibc]
+linker = "toolchain/own/bin/x86_64-linux-uclibc-gcc"
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+
+[env]
+CC_x86_64_unknown_linux_uclibc = { value = "toolchain/own/bin/x86_64-linux-uclibc-gcc", relative = true }
+AR_x86_64_unknown_linux_uclibc = { value = "toolchain/own/bin/x86_64-linux-uclibc-ar", relative = true }

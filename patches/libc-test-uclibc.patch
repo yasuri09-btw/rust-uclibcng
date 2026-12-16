@@ -1,0 +1,160 @@
+diff --git a/libc-test/build.rs b/libc-test/build.rs
+index ef5e4a9..99cfb3c 100644
+--- a/libc-test/build.rs
++++ b/libc-test/build.rs
+@@ -4170,6 +4170,9 @@ fn test_linux(target: &str) {
+             cfg.cfg("musl_redir_time64", None);
+         }
+     }
++    // bootlin's x86-64 uClibc toolchains ship 5.10 headers, which lack these
++    let old_uapi = uclibc && kernel <= (5, 10);
++
+     let uclibc_use_time64 = env_flag("CARGO_CFG_LIBC_UNSTABLE_UCLIBC_TIME64");
+     if uclibc && uclibc_use_time64 {
+         cfg.cfg("linux_time_bits64", None);
+@@ -4377,7 +4380,8 @@ fn test_linux(target: &str) {
+             "linux/vm_sockets.h",
+             "linux/wait.h",
+             "linux/wireless.h",
+-            "sys/fanotify.h",
++            // uClibc's copy redefines structs from <linux/fanotify.h>
++            (!uclibc, "sys/fanotify.h"),
+             "sys/auxv.h",
+             (gnu || musl, "linux/close_range.h"),
+             (uclibc, "linux/fanotify.h"),
+@@ -4427,6 +4431,7 @@ fn test_linux(target: &str) {
+             // LFS64 types have been removed in musl 1.2.4+
+             "off64_t" if musl => Some("off_t".to_string()),
+             "fsword_t" if uclibc => Some("__SWORD_TYPE".to_string()),
++            "stat64" if uclibc => Some("struct stat64".to_string()),
+             _ => None,
+         }
+     });
+@@ -4501,6 +4506,15 @@ fn test_linux(target: &str) {
+     cfg.skip_struct(move |struct_| {
+         let ty = struct_.ident();
+ 
++        if old_uapi
++            && matches!(
++                ty,
++                "tls12_crypto_info_chacha20_poly1305" | "mount_attr" | "futex_waitv"
++            )
++        {
++            return true;
++        }
++
+         // LFS64 types have been removed in musl 1.2.4+
+         if musl && (ty.ends_with("64") || ty.ends_with("64_t")) {
+             return true;
+@@ -4646,6 +4660,63 @@ fn test_linux(target: &str) {
+     cfg.skip_const(move |constant| {
+         let name = constant.ident();
+ 
++        // newer kernels add robust futex flags to this mask
++        if uclibc && kernel >= (7, 0) && name == "FUTEX_CMD_MASK" {
++            return true;
++        }
++
++        if old_uapi
++            && (name.starts_with("TLS_CIPHER_CHACHA20_POLY1305")
++                || matches!(
++                    name,
++                    "XDP_USE_SG"
++                        | "XDP_UMEM_TX_SW_CSUM"
++                        | "XDP_TX_METADATA"
++                        | "XDP_TXMD_FLAGS_TIMESTAMP"
++                        | "XDP_TXMD_FLAGS_CHECKSUM"
++                        | "XDP_PKT_CONTD"
++                        | "SO_PREFER_BUSY_POLL"
++                        | "SO_NETNS_COOKIE"
++                        | "SOF_TIMESTAMPING_BIND_PHC"
++                        | "SO_BUSY_POLL_BUDGET"
++                        | "SO_BUF_LOCK"
++                        | "SECCOMP_ADDFD_FLAG_SEND"
++                        // counts NFNL_SUBSYS_HOOK, which these headers lack
++                        | "NFNL_SUBSYS_COUNT"
++                        | "CAN_CTRLMODE_CC_LEN8_DLC"
++                        | "CANFD_FDF"
++                        | "CLOSE_RANGE_CLOEXEC"
++                        | "FUTEX_32"
++                        | "FUTEX_LOCK_PI2"
++                        | "FUTEX_WAITV_MAX"
++                        | "J1939_EE_INFO_RX_ABORT"
++                        | "J1939_EE_INFO_RX_DPO"
++                        | "J1939_EE_INFO_RX_RTS"
++                        | "J1939_NLA_DEST_ADDR"
++                        | "J1939_NLA_DEST_NAME"
++                        | "J1939_NLA_PGN"
++                        | "J1939_NLA_SRC_ADDR"
++                        | "J1939_NLA_SRC_NAME"
++                        | "J1939_NLA_TOTAL_SIZE"
++                        | "MADV_POPULATE_READ"
++                        | "MADV_POPULATE_WRITE"
++                        | "MOUNT_ATTR_IDMAP"
++                        | "MOUNT_ATTR_NOSYMFOLLOW"
++                        | "MOUNT_ATTR_SIZE_VER0"
++                        | "MOVE_MOUNT_BENEATH"
++                        | "MPOL_F_NUMA_BALANCING"
++                        | "NFNL_SUBSYS_HOOK"
++                        | "PR_SCHED_CORE"
++                        | "PR_SCHED_CORE_CREATE"
++                        | "PR_SCHED_CORE_GET"
++                        | "PR_SCHED_CORE_MAX"
++                        | "PR_SCHED_CORE_SHARE_FROM"
++                        | "PR_SCHED_CORE_SHARE_TO"
++                ))
++        {
++            return true;
++        }
++
+         // FIXME(linux): Requires newer kernel headers than CI has. These uapi/linux/mount.h
+         // constants (OPEN_TREE_NAMESPACE landed in v7.0, FSCONFIG_CMD_CREATE_EXCL in v6.6)
+         // aren't defined by the headers CI builds against on several targets (notably the
+@@ -5185,6 +5256,10 @@ fn test_linux(target: &str) {
+ 
+     cfg.skip_fn(move |function| {
+         let name = function.ident();
++        // only declared by <sys/fanotify.h>, which is not included here
++        if uclibc && matches!(name, "fanotify_init" | "fanotify_mark") {
++            return true;
++        }
+         // skip those that are manually verified
+         match name {
+             // FIXME: https://github.com/rust-lang/libc/issues/1272
+@@ -5338,6 +5413,7 @@ fn test_linux(target: &str) {
+ 
+     cfg.skip_struct_field(move |struct_, field| {
+         match (struct_.ident(), field.ident()) {
++            ("xdp_umem_reg", "tx_metadata_len") | ("can_frame", "len8_dlc") if old_uapi => true,
+             // this is actually a union on linux, so we can't represent it well and
+             // just insert some padding.
+             ("siginfo_t", "_pad") => true,
+@@ -5535,6 +5611,7 @@ fn test_linux(target: &str) {
+ // This function tests APIs that are incompatible to test when other APIs
+ // are included (e.g. because including both sets of headers clashes)
+ fn test_linux_like_apis(target: &str) {
++    let is_uclibc = target.contains("uclibc");
+     let gnu = target.contains("gnu");
+     let musl = target.contains("musl") || target.contains("ohos") || target.contains("pauthtest");
+     let linux = target.contains("linux");
+@@ -5606,7 +5683,7 @@ fn test_linux_like_apis(target: &str) {
+             .skip_union(|_| true)
+             .skip_struct(|s| s.ident() != "termios2")
+             .rename_type(move |ty| match ty {
+-                "Ioctl" if gnu => Some("unsigned long".to_string()),
++                "Ioctl" if gnu || is_uclibc => Some("unsigned long".to_string()),
+                 "Ioctl" => Some("int".to_string()),
+                 _ => None,
+             });
+@@ -6647,6 +6724,11 @@ impl Versions {
+                 "LINUX_VERSION_PATCHLEVEL" => {
+                     ret.linux.get_or_insert_default().1 = value.parse().unwrap()
+                 }
++                // Headers older than the two macros above only provide the packed code
++                "LINUX_VERSION_CODE" => {
++                    let code: u32 = value.parse().unwrap();
++                    ret.linux.get_or_insert((code >> 16, (code >> 8) & 0xff));
++                }
+                 "__GLIBC__" => ret.glibc.get_or_insert_default().0 = value.parse().unwrap(),
+                 "__GLIBC_MINOR__" => ret.glibc.get_or_insert_default().1 = value.parse().unwrap(),
+                 "__MAC_OS_X_VERSION_MAX_ALLOWED" => {

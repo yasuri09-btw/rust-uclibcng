@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# ctest calls rustc itself, and json targets need -Zunstable-options.
+rustc="$HOME/bootstrapping-rust-from-ocaml/artifacts/releases/1.100.0/bin/rustc"
+case " $* " in
+  *" -Zunpretty=expanded "*)
+    # macro expansion needs a prebuilt core from $EXPAND_SYSROOT. that core was
+    # built from the json path, so name the target the same way here.
+    args=()
+    for a in "$@"; do
+      [ "$a" = x86_64-unknown-linux-uclibc ] && a="$RUST_TARGET_PATH/$a.json"
+      args+=("$a")
+    done
+    exec "$rustc" -Zunstable-options --sysroot "$EXPAND_SYSROOT" "${args[@]}" ;;
+esac
+exec "$rustc" -Zunstable-options "$@"
